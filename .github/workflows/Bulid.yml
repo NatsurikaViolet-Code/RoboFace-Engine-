@@ -1,0 +1,84 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Buka ZIP proyek
+        run: |
+          if [ -f robot-wajah.zip ]; then unzip -q -o robot-wajah.zip -d .; fi
+          # buang blok yang tidak perlu (jika ada) supaya build lebih aman
+          sed -i '/androidResources {/,/^    }/d' app/build.gradle.kts || true
+          # tambal bentrok nama setGender (berlaku walau ZIP lama yang terbaca)
+          D=app/src/main/java/com/robotwajah/app
+          sed -i 's/fun setGender(g: String)/fun changeGender(g: String)/' $D/FaceController.kt || true
+          sed -i 's/face.setGender(it)/face.changeGender(it)/' $D/MainActivity.kt || true
+          grep -rn "Gender" $D | head
+          ls
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Siapkan Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace --console=plain > build.log 2>&1
+
+      - name: Ringkasan hasil
+        if: always()
+        run: |
+          {
+            echo '### Hasil build'
+            if ls app/build/outputs/apk/debug/*.apk >/dev/null 2>&1; then
+              echo 'BERHASIL. APK sudah dibuat.'
+            else
+              echo 'GAGAL. Baris error:'
+              echo '```'
+              grep -E '^e: |error:|What went wrong|Execution failed|Could not' -A4 build.log | head -60
+              echo '```'
+              echo 'Akhir log:'
+              echo '```'
+              tail -n 30 build.log
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Simpan log build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+      - name: Simpan APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RobotWajah-APK
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Rilis APK (unduh langsung dari tab Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: terbaru
+          name: Robot Wajah (terbaru)
+          files: app/build/outputs/apk/debug/*.apk
